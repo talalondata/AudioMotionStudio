@@ -1,8 +1,9 @@
 import { validCaption } from '../captions/captions';
 import { speechRate, speechWindows } from '../media/audio';
 import { hasWebGpuAdapter } from '../media/compatibility';
+import { chooseLanguage } from './language';
 import type { Caption } from '../captions/captions';
-import type { Backend, Progress, TranscriptionProvider, WhisperRequest, WhisperResponse } from './types';
+import type { Backend, Progress, Transcription, TranscriptionProvider, WhisperRequest, WhisperResponse } from './types';
 
 function exchange(
   worker: Worker, request: WhisperRequest, signal: AbortSignal, progress: Progress, transfer: Transferable[] = [],
@@ -41,7 +42,22 @@ function exchange(
   });
 }
 
-async function run(file: File, duration: number, language: string, backend: Backend, signal: AbortSignal, progress: Progress) {
+// Silence windows need no model call.
+const audible = (samples: Float32Array) => samples.some(sample => Math.abs(sample) > 0.0001);
+
+async function* languageScores(worker: Worker, file: File, signal: AbortSignal, progress: Progress) {
+  for await (const { samples } of speechWindows(file, signal)) {
+    if (!audible(samples)) continue;
+    progress(null, 'Detecting speech language');
+    const response = await exchange(worker, { type: 'detect', samples }, signal, progress, [samples.buffer]);
+    if (response.type !== 'detected') throw new Error('Expected a language detection result.');
+    yield response.scores;
+  }
+}
+
+async function run(
+  file: File, duration: number, requested: string, backend: Backend, signal: AbortSignal, progress: Progress,
+): Promise<Transcription> {
   signal.throwIfAborted();
   const worker = new Worker(new URL('./whisper.worker.ts', import.meta.url), { type: 'module' });
   const terminate = () => worker.terminate();
@@ -49,11 +65,13 @@ async function run(file: File, duration: number, language: string, backend: Back
   try {
     await exchange(worker, { type: 'load', backend }, signal, progress);
     const cues: Caption[] = [];
+    const detected = requested ? undefined : await chooseLanguage(languageScores(worker, file, signal, progress));
+    const language = requested || detected?.code;
+    if (!language) return { cues };
     for await (const { samples, offset, keepFrom, keepTo } of speechWindows(file, signal)) {
       const end = offset + samples.length / speechRate;
       progress(offset / duration, `Transcribing with ${backend === 'webgpu' ? 'WebGPU' : 'WASM'}`);
-      // Silence windows need no model call.
-      if (!samples.some(sample => Math.abs(sample) > 0.0001)) continue;
+      if (!audible(samples)) continue;
       const response = await exchange(worker, { type: 'infer', samples, language }, signal, progress, [samples.buffer]);
       if (response.type !== 'result') throw new Error('Expected a transcription result.');
       for (const { timestamp, text } of response.chunks) {
@@ -64,7 +82,7 @@ async function run(file: File, duration: number, language: string, backend: Back
         if (midpoint >= keepFrom && midpoint < keepTo && validCaption(cue, duration)) cues.push(cue);
       }
     }
-    return cues.sort((a, b) => a.start - b.start);
+    return { cues: cues.sort((a, b) => a.start - b.start), detected };
   } finally {
     signal.removeEventListener('abort', terminate);
     terminate();

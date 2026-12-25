@@ -10,6 +10,9 @@ import type { BackgroundStyle } from './media/background-options';
 import { heapMiB, storageStatus, webGpuStatus } from './media/compatibility';
 import { probeExport, renderVideo } from './media/render';
 import { clearScratch } from './media/scratch';
+import { languageName } from './transcription/language';
+import type { DetectedLanguage } from './transcription/language';
+import type { Progress } from './transcription/types';
 import { whisperProvider } from './transcription/whisper';
 
 type Source = {
@@ -41,6 +44,7 @@ export function App() {
   const [source, setSource] = useState<Source>();
   const [cues, setCues] = useState<Caption[]>([]);
   const [language, setLanguage] = useState('');
+  const [detected, setDetected] = useState<DetectedLanguage>();
   const [burn, setBurn] = useState(true);
   const [background, setBackground] = useState<BackgroundStyle>('auto');
   const [matchSpeech, setMatchSpeech] = useState(false);
@@ -122,6 +126,7 @@ export function App() {
         await render?.dispose();
         setRender(undefined);
         setCues([]);
+        setDetected(undefined);
         setSource({
           file, url: URL.createObjectURL(file), duration: audio.duration, format: audio.format,
           codec: audio.track.codec ?? 'Unknown', channels: audio.track.numberOfChannels, sampleRate: audio.track.sampleRate,
@@ -155,6 +160,13 @@ export function App() {
   );
   const footage = hasPublicFootage(background) ? publicFootage[background] : undefined;
 
+  async function transcribe(audio: Source, signal: AbortSignal, update: Progress) {
+    const result = await whisperProvider.transcribe(audio.file, audio.duration, language.trim().toLowerCase(), signal, update);
+    setCues(result.cues);
+    setDetected(result.detected);
+    return result.cues;
+  }
+
   function generateVideo() {
     if (!source) return;
     void run('Preparing video', async (signal, update) => {
@@ -164,8 +176,7 @@ export function App() {
       let speechFailed = false;
       if (background === 'auto' && matchSpeech && !cues.length) {
         try {
-          videoCues = await whisperProvider.transcribe(source.file, source.duration, language.trim().toLowerCase(), signal, update);
-          setCues(videoCues);
+          videoCues = await transcribe(source, signal, update);
         } catch {
           signal.throwIfAborted();
           speechFailed = true;
@@ -213,12 +224,14 @@ export function App() {
               </div></div>
               <div className="transcribe"><label>Speech language<input value={language} placeholder="Auto-detect" title="Enter a Whisper language name or code, such as Urdu or ur" disabled={busy} onChange={event => setLanguage(event.target.value)} /></label>
                 <button disabled={!source || busy} onClick={() => source && void run('Preparing Whisper', async (signal, update) => {
-                  const result = await whisperProvider.transcribe(source.file, source.duration, language.trim().toLowerCase(), signal, update);
-                  setCues(result);
+                  const result = await transcribe(source, signal, update);
                   return result.length ? `${result.length} captions ready` : 'No speech captions found';
                 })}>Transcribe locally</button>
               </div>
-              <p className="details">Enter a language name or code to override detection. The first run can download model assets.</p>
+              <p className="details">Leave the language blank to detect it on this device, or enter a name or code. The first run can download model assets.</p>
+              {detected && <p className="details" data-testid="detected-language">{detected.confident
+                ? `Detected language: ${languageName(detected.code)}. If that is wrong, enter the language and transcribe again.`
+                : `Language unclear. Transcribed as ${languageName(detected.code)}. Enter the language and transcribe again if that is wrong.`}</p>}
               {source && <button className="secondary" disabled={busy} onClick={() => {
                 const start = Math.min(player.current?.currentTime ?? 0, Math.max(0, source.duration - 0.1));
                 setCues([...cues, { start, end: Math.min(start + 3, source.duration), text: '' }]);

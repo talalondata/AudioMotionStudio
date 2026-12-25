@@ -8,6 +8,8 @@ For transcription, Mediabunny yields small decoded audio buffers. The audio adap
 
 A Transformers.js worker loads pinned multilingual Whisper tiny. The provider tries WebGPU with full-precision weights and retries the transcription on single-threaded WASM with quantized weights when WebGPU fails. One window is in flight. Cancellation terminates the worker immediately. The decoder checks the same cancellation signal between batches. Audio decode and window preparation use the main browser context. The worker owns inference.
 
+Transformers.js 3.8.1 does not detect the language for Whisper and falls back to English. When no language is entered, the worker runs one decoder step per window and compares the language tokens. The first speech window with a clear winner sets the language for the whole recording. After five unclear speech windows, the combined scores decide and the interface marks the result as unsure. The worker refuses to transcribe without a language. Detection uses the model already loaded for transcription.
+
 ## Incremental video decision
 
 Direct WebCodecs provides decoder and encoder primitives. It leaves container parsing, track interleaving, seeking, sample timing and muxing to the app. Mediabunny provides those pieces, exposes codec capability probes and integrates with native WebCodecs. Phase 1 uses Mediabunny for both paths and keeps canvas drawing independent of the container.

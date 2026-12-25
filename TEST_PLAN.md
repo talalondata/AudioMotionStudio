@@ -5,7 +5,7 @@
 - Unit tests cover caption timing, rounding, validation, Unicode and WebVTT escaping.
 - Browser tests use a generated WAV to check invalid-file handling, metadata, caption editing and SRT/VTT downloads. A network route blocks external requests during these tests.
 - Browser rendering tests generate with and without burned captions, sample the rendered frames, verify browser playback duration, download the artifact, clear private storage and retry after cancellation.
-- Set `STUDIO_SPEECH_FIXTURE` to a short English WAV to exercise real Whisper instead of skipping the model test. The test forces WASM by default and checks the selected inference backend, source bytes and outbound requests. Set STUDIO_SPEECH_BACKEND to webgpu to require WebGPU on a compatible system. STUDIO_MODEL_ASSET_CACHE can point to a directory containing the pinned model's exact asset tree for an inference-only test.
+- Set `STUDIO_SPEECH_FIXTURE` to a short English WAV to exercise real Whisper instead of skipping the model test. For a fixture in another language, set `STUDIO_SPEECH_EXPECTED_LANGUAGE` to its English name, such as Spanish, to leave the language field blank and check detection. The test forces WASM by default and checks the selected inference backend, source bytes and outbound requests. Set STUDIO_SPEECH_BACKEND to webgpu to require WebGPU on a compatible system. STUDIO_MODEL_ASSET_CACHE can point to a directory containing the pinned model's exact asset tree for an inference-only test.
 
 ## Manual acceptance
 

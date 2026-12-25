@@ -12,7 +12,7 @@ npm.cmd ci --ignore-scripts
 npm.cmd run dev -- --host 127.0.0.1
 ```
 
-Open http://127.0.0.1:5173. Choose audio, select **Transcribe locally**, and review timing against the audio player. Leave the language field blank for detection, or enter a supported Whisper language name or code. Export SRT or VTT, then generate a video with **Show captions in video** on or off. Download the result before clearing temporary video files.
+Open http://127.0.0.1:5173. Choose audio, select **Transcribe locally**, and review timing against the audio player. Leave the language field blank to detect the main language on your device, or enter a supported Whisper language name or code. The app shows the detected language and says when it is unsure. Each recording is transcribed in one language. Export SRT or VTT, then generate a video with **Show captions in video** on or off. Download the result before clearing temporary video files.
 
 The first transcription needs access to public model assets. Expect approximately 44 MB of model and tokenizer downloads on WASM or 154 MB on WebGPU, plus the application runtime. The browser may cache assets for later runs. For video export, the browser must offer private file storage, Web Locks and a supported encoding pair. The app prefers H.264/AAC MP4 and can fall back to VP8/Opus WebM. The source file stays unchanged. Video output re-encodes the original track and preserves its timeline relative to its first audio sample.
 
@@ -24,7 +24,7 @@ Choose a specific visual style to hold one animated scene, pan across the AI-gen
 
 ## Audio tools
 
-After importing a recording, open **Audio tools**. Export the full recording, enter a start and end to extract a clip, or enter a split point to create two files. You can also seek in the source player and use its playhead to fill a time field.
+After importing a recording, open **Audio tools**. Export the full recording, enter a start and end to extract a clip, or enter one or more split times in seconds, separated by commas, to create a file for each part. You can also seek in the source player and use its playhead to fill a start or end field or add a split time.
 
 Pick a bitrate from 32 to 96 kbps. Smaller bitrates can save space with a quality trade-off, and a source that is already highly compressed may be smaller than the export. Audio-only exports are mono M4A (AAC) or Ogg (Opus), depending on browser encoding support.
 
