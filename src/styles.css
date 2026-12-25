@@ -59,4 +59,5 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .audio-result audio { display: block; margin: 8px 0; }
 .video-options { margin-top: 16px; }
 .video-options .details { margin: 8px 0 0; }
-.video-options a { color: #88e8cb; }
+.visual-credit { margin-top: 8px; }
+.visual-credit a { color: #88e8cb; }

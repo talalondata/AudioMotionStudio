@@ -290,7 +290,7 @@ test('compresses, cleans, extracts and splits local audio with playable timeline
   await exportButton.click();
   await durationOf('Part 1 preview', 1.25);
   await durationOf('Part 2 preview', 2.75);
-  await tools.getByRole('button', { name: 'Clear audio exports' }).click();
+  await page.getByRole('button', { name: 'Clear audio exports' }).click();
   await expect(page.getByRole('status')).toHaveText('Temporary audio files cleared');
   await expect(tools.locator('audio')).toHaveCount(0);
   expect(remote).toEqual([]);

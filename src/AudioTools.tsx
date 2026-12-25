@@ -1,22 +1,21 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { audioRanges } from './media/audio-edit';
 import type { AudioSelection } from './media/audio-edit';
-import { exportAudio, speechBitrates } from './media/export-audio';
-import { clearScratch } from './media/scratch';
+import { speechBitrates } from './media/export-audio';
+import type { AudioExportOptions, exportAudio } from './media/export-audio';
 import type { VoiceCleanup } from './media/voice-cleanup';
-import type { Progress } from './transcription/types';
 
 type AudioResult = Awaited<ReturnType<typeof exportAudio>>;
 
 interface AudioToolsProps {
-  file: File;
   baseName: string;
   duration: number;
   busy: boolean;
   storageAvailable: boolean;
   playhead: () => number;
   download: (link: string, name: string) => void;
-  run: (operation: string, task: (signal: AbortSignal, progress: Progress) => Promise<string>) => Promise<void>;
+  result?: AudioResult;
+  onExport: (options: AudioExportOptions) => void;
 }
 
 function sizeLabel(bytes: number) {
@@ -24,7 +23,7 @@ function sizeLabel(bytes: number) {
 }
 
 export function AudioTools({
-  file, baseName, duration, busy, storageAvailable, playhead, download, run,
+  baseName, duration, busy, storageAvailable, playhead, download, result, onExport,
 }: AudioToolsProps) {
   const [mode, setMode] = useState<AudioSelection['kind']>('full');
   const [start, setStart] = useState(0);
@@ -32,9 +31,6 @@ export function AudioTools({
   const [split, setSplit] = useState(Math.round(duration * 500) / 1000);
   const [bitrate, setBitrate] = useState(48000);
   const [cleanup, setCleanup] = useState<VoiceCleanup>('off');
-  const [result, setResult] = useState<AudioResult>();
-
-  useEffect(() => () => { void result?.dispose().catch(console.error); }, [result]);
 
   const selection: AudioSelection = mode === 'split'
     ? { kind: mode, at: split }
@@ -91,20 +87,11 @@ export function AudioTools({
         {markTime('End (s)', end, setEnd)}
       </div>}
       {mode === 'split' && markTime('Split time (s)', split, setSplit)}
+      {mode !== 'full' && <p className="details">Times are measured from the start of the audio track.</p>}
       {validation && <p className="details error">{validation}</p>}
       {!storageAvailable && <p className="details">Audio export requires browser private file storage.</p>}
       <button className="audio-export-button" disabled={busy || !storageAvailable || Boolean(validation)}
-        onClick={() => void run('Preparing audio export', async (signal, update) => {
-          await result?.dispose();
-          setResult(undefined);
-          const next = await exportAudio(file, { bitrate, cleanup, selection }, signal, update);
-          if (signal.aborted) {
-            await next.dispose();
-            signal.throwIfAborted();
-          }
-          setResult(next);
-          return next.clips.length === 1 ? 'Audio export ready' : 'Split audio files ready';
-        })}>Export audio</button>
+        onClick={() => onExport({ bitrate, cleanup, selection })}>Export audio</button>
       {result && <div className="audio-results">
         {result.clips.map(clip => <div className="audio-result" key={clip.suffix}>
           <strong>{clip.label}</strong>
@@ -115,12 +102,6 @@ export function AudioTools({
             Download {clip.label.toLowerCase()} ({clip.extension.toUpperCase()})
           </button>
         </div>)}
-        <button className="secondary" disabled={busy} onClick={() => void run('Clearing audio exports', async () => {
-          await result.dispose();
-          setResult(undefined);
-          await clearScratch('audio');
-          return 'Temporary audio files cleared';
-        })}>Clear audio exports</button>
       </div>}
     </section>
   );
