@@ -8,6 +8,8 @@ import { openAudio } from './media/audio';
 import { backgroundOptions, hasPublicFootage, isSceneStyle, publicFootage } from './media/background-options';
 import type { BackgroundStyle } from './media/background-options';
 import { heapMiB, storageStatus, webGpuStatus } from './media/compatibility';
+import { exportAudio } from './media/export-audio';
+import type { AudioExportOptions } from './media/export-audio';
 import { probeExport, renderVideo } from './media/render';
 import { clearScratch } from './media/scratch';
 import { languageName } from './transcription/language';
@@ -17,9 +19,10 @@ import { whisperProvider } from './transcription/whisper';
 
 type Source = {
   file: File; url: string; duration: number; format: string;
-  codec: string; channels: number; sampleRate: number;
+  codec: string; channels: number; sampleRate: number; audioOffset: number;
 };
-type Render = Awaited<ReturnType<typeof renderVideo>>;
+type Render = Awaited<ReturnType<typeof renderVideo>> & { style: BackgroundStyle };
+type AudioExport = Awaited<ReturnType<typeof exportAudio>>;
 type Diagnostics = { operation: string; elapsed: number; sampledPeak?: number };
 
 // Long enough to show every automatic scene before any audio is imported.
@@ -49,6 +52,7 @@ export function App() {
   const [background, setBackground] = useState<BackgroundStyle>('auto');
   const [matchSpeech, setMatchSpeech] = useState(false);
   const [render, setRender] = useState<Render>();
+  const [audioExport, setAudioExport] = useState<AudioExport>();
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('Ready for audio');
   const [progress, setProgress] = useState<number | null>(null);
@@ -68,6 +72,7 @@ export function App() {
   }, []);
   useEffect(() => () => { if (source) URL.revokeObjectURL(source.url); }, [source]);
   useEffect(() => () => { void render?.dispose().catch(console.error); }, [render]);
+  useEffect(() => () => { void audioExport?.dispose().catch(console.error); }, [audioExport]);
   useEffect(() => {
     if (!source) return;
     let current = true;
@@ -123,13 +128,19 @@ export function App() {
       const audio = await openAudio(file);
       try {
         signal.throwIfAborted();
+        const mediaStart = await audio.input.getFirstTimestamp();
+        signal.throwIfAborted();
         await render?.dispose();
         setRender(undefined);
+        await audioExport?.dispose();
+        setAudioExport(undefined);
+        signal.throwIfAborted();
         setCues([]);
         setDetected(undefined);
         setSource({
           file, url: URL.createObjectURL(file), duration: audio.duration, format: audio.format,
           codec: audio.track.codec ?? 'Unknown', channels: audio.track.numberOfChannels, sampleRate: audio.track.sampleRate,
+          audioOffset: audio.start - Math.max(0, mediaStart),
         });
         return 'Audio ready';
       } finally {
@@ -159,6 +170,41 @@ export function App() {
     [background, cues, previewDuration],
   );
   const footage = hasPublicFootage(background) ? publicFootage[background] : undefined;
+  const renderedFootage = render && hasPublicFootage(render.style) ? publicFootage[render.style] : undefined;
+
+  function audioStartInPlayer(media: HTMLAudioElement, recording: Source) {
+    // The element may rebase the container timeline to its first seekable position.
+    const earliest = media.seekable.length ? media.seekable.start(0) : 0;
+    return earliest + recording.audioOffset;
+  }
+
+  function audioPlayhead() {
+    const media = player.current;
+    if (!media || !source) return 0;
+    return Math.min(source.duration, Math.max(0, media.currentTime - audioStartInPlayer(media, source)));
+  }
+
+  function seekAudio(time: number) {
+    const media = player.current;
+    if (media && source && Number.isFinite(time)) {
+      media.currentTime = Math.max(0, audioStartInPlayer(media, source) + time);
+    }
+  }
+
+  function generateAudio(options: AudioExportOptions) {
+    if (!source) return;
+    void run('Preparing audio export', async (signal, update) => {
+      await audioExport?.dispose();
+      setAudioExport(undefined);
+      const result = await exportAudio(source.file, options, signal, update);
+      if (signal.aborted) {
+        await result.dispose();
+        signal.throwIfAborted();
+      }
+      setAudioExport(result);
+      return result.clips.length === 1 ? 'Audio export ready' : 'Split audio files ready';
+    });
+  }
 
   async function transcribe(audio: Source, signal: AbortSignal, update: Progress) {
     const result = await whisperProvider.transcribe(audio.file, audio.duration, language.trim().toLowerCase(), signal, update);
@@ -188,7 +234,7 @@ export function App() {
         await result.dispose();
         signal.throwIfAborted();
       }
-      setRender(result);
+      setRender({ ...result, style: background });
       const details = speechFailed ? ' · Using rotating scenes because Whisper was unavailable' : '';
       return `${result.extension.toUpperCase()} ready · ${(result.size / 1048576).toFixed(2)} MiB${details}`;
     });
@@ -214,9 +260,9 @@ export function App() {
                 <audio ref={player} src={source.url} controls preload="metadata" />
               </> : <div className="empty"><span className="wave" aria-hidden="true">▂▅▇▃▆▂</span><p>Choose a local recording</p><small>WAV, MP3, M4A, FLAC, Ogg or WebM, subject to browser decoding support</small></div>}
             </section>
-            {source && <AudioTools key={source.url} file={source.file} baseName={baseName}
-              duration={source.duration} busy={busy} storageAvailable={storage !== 'Unavailable'}
-              playhead={() => player.current?.currentTime ?? 0} download={download} run={run} />}
+            {source && <AudioTools key={source.url} baseName={baseName} duration={source.duration}
+              busy={busy} storageAvailable={storage !== 'Unavailable'} playhead={audioPlayhead}
+              download={download} result={audioExport} onExport={generateAudio} />}
             <section className="panel" aria-labelledby="captions-heading">
               <div className="section-head"><h2 id="captions-heading">Captions</h2><div className="actions">
                 <button className="secondary" disabled={!cues.length || busy} onClick={() => saveCaptions('srt')}>SRT</button>
@@ -233,7 +279,7 @@ export function App() {
                 ? `Detected language: ${languageName(detected.code)}. If that is wrong, enter the language and transcribe again.`
                 : `Language unclear. Transcribed as ${languageName(detected.code)}. Enter the language and transcribe again if that is wrong.`}</p>}
               {source && <button className="secondary" disabled={busy} onClick={() => {
-                const start = Math.min(player.current?.currentTime ?? 0, Math.max(0, source.duration - 0.1));
+                const start = Math.min(audioPlayhead(), Math.max(0, source.duration - 0.1));
                 setCues([...cues, { start, end: Math.min(start + 3, source.duration), text: '' }]);
               }}>Add caption</button>}
               {source && cues.map((cue, index) => {
@@ -243,7 +289,7 @@ export function App() {
                   <div className="actions">
                     <label>Start (s)<input type="number" min="0" step="0.001" value={Number.isFinite(cue.start) ? cue.start : ''} onChange={event => update({ start: event.target.valueAsNumber })} /></label>
                     <label>End (s)<input type="number" min="0" step="0.001" value={Number.isFinite(cue.end) ? cue.end : ''} onChange={event => update({ end: event.target.valueAsNumber })} /></label>
-                    <button className="secondary" onClick={() => { if (player.current && Number.isFinite(cue.start)) player.current.currentTime = cue.start; }}>Seek</button>
+                    <button className="secondary" onClick={() => seekAudio(cue.start)}>Seek</button>
                     <button className="secondary" onClick={() => setCues(cues.filter((_, i) => i !== index))}>Remove</button>
                   </div>
                   <textarea aria-label={`Caption ${index + 1} text`} dir="auto" value={cue.text} onChange={event => update({ text: event.target.value })} />
@@ -254,8 +300,12 @@ export function App() {
           <aside className="work">
             <section className="panel" aria-labelledby="export-heading">
               <h2 id="export-heading">Video export</h2>
-              {render ? <video src={render.link} controls preload="metadata" />
-                : isSceneStyle(background) ? <ScenePreview style={background} duration={previewDuration} cues={sceneCues} paused={busy} />
+              {render ? <>
+                <video src={render.link} controls preload="metadata" />
+                {renderedFootage && <div className="details visual-credit" role="group" aria-label="Rendered visual source">
+                  In this video · <a href={renderedFootage.source} target="_blank" rel="noreferrer">{renderedFootage.credit}</a>
+                </div>}
+              </> : isSceneStyle(background) ? <ScenePreview style={background} duration={previewDuration} cues={sceneCues} paused={busy} />
                 : <div className="poster" aria-label="Video preview"><span aria-hidden="true">∿</span></div>}
               <div className="video-options">
                 <label>Visual style
@@ -271,7 +321,9 @@ export function App() {
                   </label>}
                 </>}
                 {background === 'ai-landscape' && <p className="details">An AI-generated landscape with a slow pan and zoom.</p>}
-                {footage && <p className="details"><a href={footage.source} target="_blank" rel="noreferrer">{footage.credit}</a> · Loops with your audio</p>}
+                {footage && render?.style !== background && <div className="details visual-credit" role="group" aria-label="Selected visual source">
+                  {render && 'Next export · '}<a href={footage.source} target="_blank" rel="noreferrer">{footage.credit}</a> · Loops with your audio
+                </div>}
               </div>
               <label className="check"><input type="checkbox" checked={burn} disabled={busy} onChange={event => setBurn(event.target.checked)} /> Show captions in video</label>
               <button className="wide" disabled={!source || busy || !canRender || storage === 'Unavailable'} onClick={generateVideo}>Generate video</button>
@@ -290,6 +342,15 @@ export function App() {
                 await clearScratch();
                 return 'Temporary video files cleared';
               })}>Clear temporary video files</button>
+              <button className="secondary wide" disabled={busy || storage === 'Unavailable'} onClick={() => void run('Clearing audio exports', async () => {
+                if (audioExport) {
+                  await audioExport.dispose();
+                  setAudioExport(undefined);
+                } else {
+                  await clearScratch('audio');
+                }
+                return 'Temporary audio files cleared';
+              })}>Clear audio exports</button>
             </section>
           </aside>
         </div>
