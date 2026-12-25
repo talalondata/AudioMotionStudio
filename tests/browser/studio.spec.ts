@@ -284,12 +284,27 @@ test('compresses, cleans, extracts and splits local audio with playable timeline
   await durationOf('Selected range preview', 1.5);
 
   await tools.getByLabel('Audio to export').selectOption('split');
-  await tools.getByLabel('Split time (s)').fill('0');
+  const splitTimes = tools.getByLabel('Split times (s)');
+  await splitTimes.fill('0');
   await expect(exportButton).toBeDisabled();
-  await tools.getByLabel('Split time (s)').fill('1.25');
+  await splitTimes.fill('1.25');
   await exportButton.click();
   await durationOf('Part 1 preview', 1.25);
   await durationOf('Part 2 preview', 2.75);
+  await expect(tools.locator('audio')).toHaveCount(2);
+
+  await page.locator('audio').first().evaluate(async node => {
+    const player = node as HTMLAudioElement;
+    const sought = new Promise<void>(resolve => player.addEventListener('seeked', () => resolve(), { once: true }));
+    player.currentTime = 3;
+    await sought;
+  });
+  await tools.getByRole('button', { name: 'Add playhead to splits' }).click();
+  await expect(splitTimes).toHaveValue('1.25, 3');
+  await exportButton.click();
+  await durationOf('Part 1 preview', 1.25);
+  await durationOf('Part 2 preview', 1.75);
+  await durationOf('Part 3 preview', 1);
   await tools.getByRole('button', { name: 'Clear audio exports' }).click();
   await expect(page.getByRole('status')).toHaveText('Temporary audio files cleared');
   await expect(tools.locator('audio')).toHaveCount(0);
