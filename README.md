@@ -24,7 +24,7 @@ Choose a specific visual style to hold one animated scene, pan across the AI-gen
 
 ## Audio tools
 
-After importing a recording, open **Audio tools**. Export the full recording, enter a start and end to extract a clip, or enter a split point to create two files. You can also seek in the source player and use its playhead to fill a time field.
+After importing a recording, open **Audio tools**. Export the full recording, enter a start and end to extract a clip, or enter one or more split times in seconds, separated by commas, to create a file for each part. You can also seek in the source player and use its playhead to fill a start or end field or add a split time.
 
 Pick a bitrate from 32 to 96 kbps. Smaller bitrates can save space with a quality trade-off, and a source that is already highly compressed may be smaller than the export. Audio-only exports are mono M4A (AAC) or Ogg (Opus), depending on browser encoding support.
 
