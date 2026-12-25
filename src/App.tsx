@@ -1,0 +1,230 @@
+import { useEffect, useRef, useState } from 'react';
+import type { ChangeEvent } from 'react';
+import { serializeCaptions, validCaption } from './captions/captions';
+import type { Caption } from './captions/captions';
+import { openAudio } from './media/audio';
+import { heapMiB, storageStatus, webGpuStatus } from './media/compatibility';
+import { probeExport, renderVideo } from './media/render';
+import { clearScratch } from './media/scratch';
+import { whisperProvider } from './transcription/whisper';
+
+type Source = {
+  file: File; url: string; duration: number; format: string;
+  codec: string; channels: number; sampleRate: number;
+};
+type Render = Awaited<ReturnType<typeof renderVideo>>;
+type Diagnostics = { operation: string; elapsed: number; sampledPeak?: number };
+
+function errorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function durationLabel(seconds: number) {
+  return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+}
+
+function download(link: string, name: string) {
+  const anchor = document.createElement('a');
+  anchor.href = link;
+  anchor.download = name;
+  anchor.click();
+}
+
+export function App() {
+  const [source, setSource] = useState<Source>();
+  const [cues, setCues] = useState<Caption[]>([]);
+  const [language, setLanguage] = useState('');
+  const [burn, setBurn] = useState(true);
+  const [render, setRender] = useState<Render>();
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('Ready for audio');
+  const [progress, setProgress] = useState<number | null>(null);
+  const [error, setError] = useState('');
+  const [storage, setStorage] = useState('Checking…');
+  const [gpu, setGpu] = useState('Checking…');
+  const [codecs, setCodecs] = useState('Import audio to check');
+  const [metrics, setMetrics] = useState<Diagnostics>();
+  const active = useRef<AbortController | null>(null);
+  const player = useRef<HTMLAudioElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    void storageStatus().then(setStorage);
+    void webGpuStatus().then(setGpu);
+    return () => active.current?.abort();
+  }, []);
+  useEffect(() => () => { if (source) URL.revokeObjectURL(source.url); }, [source]);
+  useEffect(() => () => { void render?.dispose().catch(console.error); }, [render]);
+  useEffect(() => {
+    if (!source) return;
+    let current = true;
+    setCodecs('Checking…');
+    void probeExport(source.channels, source.sampleRate).then(result => {
+      if (current) setCodecs(result.mp4 ? 'MP4 · H.264 / AAC' : result.webm ? 'WebM · VP8 / Opus' : 'No supported encoder pair');
+    }).catch(() => { if (current) setCodecs('Codec probe failed'); });
+    return () => { current = false; };
+  }, [source]);
+
+  async function run(
+    operation: string,
+    task: (signal: AbortSignal, update: (fraction: number | null, message: string) => void) => Promise<string>,
+  ) {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setBusy(true);
+    setStatus(operation);
+    setProgress(null);
+    setError('');
+    const started = performance.now();
+    let sampledPeak = heapMiB();
+    const sampler = window.setInterval(() => {
+      const current = heapMiB();
+      if (current !== undefined) sampledPeak = Math.max(sampledPeak ?? 0, current);
+    }, 250);
+    try {
+      const result = await task(controller.signal, (fraction, message) => {
+        setProgress(fraction);
+        setStatus(message);
+      });
+      setStatus(result);
+      setProgress(1);
+    } catch (failure) {
+      setStatus(controller.signal.aborted ? 'Cancelled' : 'Processing stopped');
+      if (!controller.signal.aborted) setError(errorText(failure));
+      setProgress(null);
+    } finally {
+      window.clearInterval(sampler);
+      setMetrics({ operation, elapsed: (performance.now() - started) / 1000, sampledPeak });
+      active.current = null;
+      setBusy(false);
+      void storageStatus().then(setStorage);
+    }
+  }
+
+  function importAudio(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    void run('Reading audio', async signal => {
+      const audio = await openAudio(file);
+      try {
+        signal.throwIfAborted();
+        await render?.dispose();
+        setRender(undefined);
+        setCues([]);
+        setSource({
+          file, url: URL.createObjectURL(file), duration: audio.duration, format: audio.format,
+          codec: audio.track.codec ?? 'Unknown', channels: audio.track.numberOfChannels, sampleRate: audio.track.sampleRate,
+        });
+        return 'Audio ready';
+      } finally {
+        audio.input.dispose();
+      }
+    });
+  }
+
+  function saveCaptions(format: 'srt' | 'vtt') {
+    if (!source) return;
+    try {
+      setError('');
+      const text = serializeCaptions(cues, format, source.duration);
+      const link = URL.createObjectURL(new Blob([text], { type: format === 'vtt' ? 'text/vtt' : 'text/plain;charset=utf-8' }));
+      download(link, `${baseName}.${format}`);
+      window.setTimeout(() => URL.revokeObjectURL(link), 1000);
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }
+
+  const baseName = source?.file.name.replace(/\.[^.]+$/, '') || 'audiomotion';
+  const canRender = codecs.startsWith('MP4') || codecs.startsWith('WebM');
+
+  return (
+    <>
+      <header className="topbar">
+        <div className="identity"><span className="mark" aria-hidden="true">∿</span> AudioMotion Studio</div>
+        <span className="local"><span /> On-device workspace</span>
+      </header>
+      <main>
+        <div className="intro"><h1>Audio workspace</h1><p>Import a recording, review captions, and export a video.</p></div>
+        <div className="layout">
+          <div className="work">
+            <section className="panel" aria-labelledby="source-heading">
+              <div className="section-head"><h2 id="source-heading">Source audio</h2>
+                <button className="secondary" disabled={busy} onClick={() => fileInput.current?.click()}>{source ? 'Replace audio' : 'Choose audio'}</button></div>
+              <input ref={fileInput} aria-label="Choose audio file" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.flac,.ogg,.opus,.webm,.mp4" onChange={importAudio} disabled={busy} hidden />
+              {source ? <>
+                <p className="filename">{source.file.name}</p>
+                <p className="details">{durationLabel(source.duration)} · {source.format} · {source.codec} · {source.sampleRate.toLocaleString()} Hz · {source.channels} ch · {(source.file.size / 1048576).toFixed(2)} MiB</p>
+                <audio ref={player} src={source.url} controls preload="metadata" />
+              </> : <div className="empty"><span className="wave" aria-hidden="true">▂▅▇▃▆▂</span><p>Choose a local recording</p><small>WAV, MP3, M4A, FLAC, Ogg or WebM, subject to browser decoding support</small></div>}
+            </section>
+            <section className="panel" aria-labelledby="captions-heading">
+              <div className="section-head"><h2 id="captions-heading">Captions</h2><div className="actions">
+                <button className="secondary" disabled={!cues.length || busy} onClick={() => saveCaptions('srt')}>SRT</button>
+                <button className="secondary" disabled={!cues.length || busy} onClick={() => saveCaptions('vtt')}>VTT</button>
+              </div></div>
+              <div className="transcribe"><label>Speech language<input value={language} placeholder="Auto-detect" title="Enter a Whisper language name or code, such as Urdu or ur" disabled={busy} onChange={event => setLanguage(event.target.value)} /></label>
+                <button disabled={!source || busy} onClick={() => source && void run('Preparing Whisper', async (signal, update) => {
+                  const result = await whisperProvider.transcribe(source.file, source.duration, language.trim().toLowerCase(), signal, update);
+                  setCues(result);
+                  return result.length ? `${result.length} captions ready` : 'No speech captions found';
+                })}>Transcribe locally</button>
+              </div>
+              <p className="details">Enter a language name or code to override detection. The first run can download model assets.</p>
+              {source && <button className="secondary" disabled={busy} onClick={() => {
+                const start = Math.min(player.current?.currentTime ?? 0, Math.max(0, source.duration - 0.1));
+                setCues([...cues, { start, end: Math.min(start + 3, source.duration), text: '' }]);
+              }}>Add caption</button>}
+              {source && cues.map((cue, index) => {
+                const update = (patch: Partial<Caption>) => setCues(previous => previous.map((item, i) => i === index ? { ...item, ...patch } : item));
+                return <fieldset className="cue" key={index} disabled={busy} aria-invalid={!validCaption(cue, source.duration)}>
+                  <legend>Caption {index + 1}</legend>
+                  <div className="actions">
+                    <label>Start (s)<input type="number" min="0" step="0.001" value={Number.isFinite(cue.start) ? cue.start : ''} onChange={event => update({ start: event.target.valueAsNumber })} /></label>
+                    <label>End (s)<input type="number" min="0" step="0.001" value={Number.isFinite(cue.end) ? cue.end : ''} onChange={event => update({ end: event.target.valueAsNumber })} /></label>
+                    <button className="secondary" onClick={() => { if (player.current && Number.isFinite(cue.start)) player.current.currentTime = cue.start; }}>Seek</button>
+                    <button className="secondary" onClick={() => setCues(cues.filter((_, i) => i !== index))}>Remove</button>
+                  </div>
+                  <textarea aria-label={`Caption ${index + 1} text`} dir="auto" value={cue.text} onChange={event => update({ text: event.target.value })} />
+                </fieldset>;
+              })}
+            </section>
+          </div>
+          <aside className="work">
+            <section className="panel" aria-labelledby="export-heading">
+              <h2 id="export-heading">Video export</h2>
+              {render ? <video src={render.link} controls preload="metadata" /> : <div className="poster" aria-label="Static video background"><span aria-hidden="true">∿</span></div>}
+              <label className="check"><input type="checkbox" checked={burn} disabled={busy} onChange={event => setBurn(event.target.checked)} /> Show captions in video</label>
+              <button className="wide" disabled={!source || busy || !canRender || storage === 'Unavailable'} onClick={() => source && void run('Preparing video', async (signal, update) => {
+                await render?.dispose();
+                setRender(undefined);
+                const result = await renderVideo(source.file, burn ? cues : [], signal, update);
+                if (signal.aborted) { await result.dispose(); signal.throwIfAborted(); }
+                setRender(result);
+                return `${result.extension.toUpperCase()} ready · ${(result.size / 1048576).toFixed(2)} MiB`;
+              })}>Generate video</button>
+              {render && <button className="secondary wide" onClick={() => download(render.link, `${baseName}.${render.extension}`)}>Download {render.extension.toUpperCase()}</button>}
+            </section>
+            <section className="panel" aria-labelledby="status-heading">
+              <h2 id="status-heading">Processing</h2>
+              <p role="status">{status}</p>
+              {busy && <><progress aria-label="Processing progress" max="1" value={progress ?? undefined} /><button className="secondary wide" onClick={() => { active.current?.abort(); setStatus('Cancelling…'); }}>Cancel</button></>}
+              {error && <p role="alert" className="error">{error}</p>}
+              <dl><dt>Secure context</dt><dd>{isSecureContext ? 'Available' : 'Unavailable'}</dd><dt>WebGPU</dt><dd>{gpu}</dd><dt>WASM</dt><dd>{typeof WebAssembly === 'object' ? 'Available' : 'Unavailable'}</dd><dt>Private storage</dt><dd>{storage}</dd><dt>Video codec</dt><dd>{codecs}</dd></dl>
+              {metrics && <p className="details">{metrics.operation} · {metrics.elapsed.toFixed(2)} s · {metrics.sampledPeak === undefined ? 'JS heap metric unavailable' : `sampled JS heap peak ${metrics.sampledPeak.toFixed(1)} MiB`}</p>}
+              <button className="secondary wide" disabled={busy || storage === 'Unavailable'} onClick={() => void run('Clearing temporary files', async () => {
+                await render?.dispose();
+                setRender(undefined);
+                await clearScratch();
+                return 'Temporary video files cleared';
+              })}>Clear temporary video files</button>
+            </section>
+          </aside>
+        </div>
+      </main>
+    </>
+  );
+}
+
