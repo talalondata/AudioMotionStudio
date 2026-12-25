@@ -138,9 +138,36 @@ test('cancels a video job and allows a new export', async ({ page }) => {
   await expect(page.getByRole('button', { name: /Download (MP4|WEBM)/ })).toBeVisible();
 });
 
+test('detects the language when none is entered and never transcribes without one', async ({ page, context }) => {
+  await context.addInitScript(() => Object.defineProperty(navigator, 'gpu', { value: undefined }));
+  // Stands in for the model: hears Spanish, and captions each window with the requests it received.
+  await context.route('**/assets/whisper.worker-*.js', route => route.fulfill({
+    contentType: 'text/javascript',
+    body: `const seen = [];
+      onmessage = ({ data }) => {
+        seen.push(data.type === 'infer' ? 'infer:' + data.language : data.type);
+        if (data.type === 'load') postMessage({ type: 'loaded' });
+        if (data.type === 'detect') postMessage({ type: 'detected', scores: { languages: { en: 0.1, es: 0.9 }, noSpeech: 0 } });
+        if (data.type === 'infer') postMessage({ type: 'result', chunks: [{ timestamp: [0, 1], text: seen.join(' ') }] });
+      };`,
+  }));
+  await page.goto('/');
+  await page.getByLabel('Choose audio file').setInputFiles(tone(2));
+  const button = page.getByRole('button', { name: 'Transcribe locally' });
+  const notice = page.getByTestId('detected-language');
+  await button.click();
+  await expect(page.getByLabel('Caption 1 text')).toHaveValue('load detect infer:es');
+  await expect(notice).toContainText('Detected language: Spanish');
+
+  await page.getByLabel('Speech language').fill('French');
+  await button.click();
+  await expect(page.getByLabel('Caption 1 text')).toHaveValue('load infer:french');
+  await expect(notice).toHaveCount(0);
+});
+
 test('runs real Whisper locally from an optional short speech fixture', async ({ page, context, baseURL }) => {
   const fixture = process.env.STUDIO_SPEECH_FIXTURE;
-  test.skip(!fixture, 'Set STUDIO_SPEECH_FIXTURE to a short English speech WAV.');
+  test.skip(!fixture, 'Set STUDIO_SPEECH_FIXTURE to a short speech WAV.');
   test.setTimeout(480000);
   const original = await readFile(fixture!);
   const backend = process.env.STUDIO_SPEECH_BACKEND === 'webgpu' ? 'WebGPU' : 'WASM';
@@ -169,7 +196,9 @@ test('runs real Whisper locally from an optional short speech fixture', async ({
   });
   await page.goto('/');
   await page.getByLabel('Choose audio file').setInputFiles(fixture!);
-  await page.getByLabel('Speech language').fill('english');
+  // With an expected language, leave the field blank so the real model has to detect it.
+  const expectedLanguage = process.env.STUDIO_SPEECH_EXPECTED_LANGUAGE;
+  if (!expectedLanguage) await page.getByLabel('Speech language').fill('english');
   await page.evaluate(() => {
     const status = document.querySelector('[role=status]')!;
     const seen: string[] = [];
@@ -184,6 +213,7 @@ test('runs real Whisper locally from an optional short speech fixture', async ({
   expect(await page.getByRole('alert').allTextContents()).toEqual([]);
   await expect(page.getByRole('status')).toHaveText(/captions ready/);
   await expect(page.getByLabel('Caption 1 text')).not.toBeEmpty();
+  if (expectedLanguage) await expect(page.getByTestId('detected-language')).toContainText(expectedLanguage);
   expect(Number(await page.getByLabel('End (s)', { exact: true }).first().inputValue())).toBeGreaterThan(0);
   const statuses = await page.evaluate(() => (window as Window & {
     __studioTestStatuses?: string[];
