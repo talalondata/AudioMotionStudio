@@ -335,7 +335,7 @@ test('compresses, cleans, extracts and splits local audio with playable timeline
   await durationOf('Part 1 preview', 1.25);
   await durationOf('Part 2 preview', 1.75);
   await durationOf('Part 3 preview', 1);
-  await tools.getByRole('button', { name: 'Clear audio exports' }).click();
+  await page.getByRole('button', { name: 'Clear audio exports' }).click();
   await expect(page.getByRole('status')).toHaveText('Temporary audio files cleared');
   await expect(tools.locator('audio')).toHaveCount(0);
   expect(remote).toEqual([]);
@@ -466,7 +466,7 @@ for (const style of ['mountains', 'forest', 'ocean', 'abstract']) {
   });
 }
 
-test('says when a video is finished, saves it, and explains a failure', async ({ page }) => {
+test('reports finished video, requests a download, and explains a render failure', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('contentinfo')).toHaveText('made with love by Talal');
   await page.getByLabel('Choose audio file').setInputFiles(tone(1));
@@ -475,7 +475,9 @@ test('says when a video is finished, saves it, and explains a failure', async ({
   await page.getByRole('button', { name: 'Generate video' }).click();
   const file = await downloaded;
   expect((await readFile(await file.path())).length).toBeGreaterThan(1000);
+  console.log('Verified automatic browser download:', file.suggestedFilename());
   await expect(notice).toContainText('Your video is finished');
+  await expect(notice).toContainText('Download requested');
   await expect(notice).toContainText(file.suggestedFilename());
   await expect(page).toHaveTitle(/^Video ready/);
   await notice.getByRole('button', { name: 'Dismiss' }).click();
