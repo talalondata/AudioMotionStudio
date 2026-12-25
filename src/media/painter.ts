@@ -4,28 +4,13 @@ export const width = 960;
 export const height = 540;
 export const frameRate = 12;
 
-export function makePainter(context: CanvasRenderingContext2D, captions: Caption[]) {
+export function makeCaptionPainter(context: CanvasRenderingContext2D, captions: Caption[]) {
   const sorted = [...captions].sort((a, b) => a.start - b.start);
   let next = 0;
   let visible: Caption[] = [];
-  const background = context.createLinearGradient(0, 0, width, height);
-  background.addColorStop(0, '#101826');
-  background.addColorStop(1, '#17443f');
-
   return (time: number) => {
     while (next < sorted.length && sorted[next].start <= time) visible.push(sorted[next++]);
     visible = visible.filter(cue => cue.end > time);
-
-    context.fillStyle = background;
-    context.fillRect(0, 0, width, height);
-    context.strokeStyle = '#68d8bb';
-    context.lineWidth = 3;
-    context.beginPath();
-    for (let x = 0; x <= 400; x += 2) {
-      const y = height / 2 + Math.sin(x / 11) * Math.sin(Math.PI * x / 400) ** 2 * 42;
-      context.lineTo((width - 400) / 2 + x, y);
-    }
-    context.stroke();
 
     context.font = '600 27px system-ui, sans-serif';
     context.textAlign = 'center';

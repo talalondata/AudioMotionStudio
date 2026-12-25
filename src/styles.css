@@ -50,3 +50,13 @@ dt { color: #aec0cf; }
 dd { margin: 0; overflow-wrap: anywhere; }
 .error { color: #ffb5a7; overflow-wrap: anywhere; }
 @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } main { padding-top: 24px; } }
+.audio-options { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 10px; }
+.audio-tools select, .video-options select { font: inherit; border: 1px solid #3a4c60; border-radius: 7px; padding: 8px; background: #101a27; color: inherit; max-width: 100%; }
+.audio-time { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.audio-export-button { margin-top: 10px; }
+.audio-results { display: grid; gap: 12px; margin-top: 15px; justify-items: start; }
+.audio-result { width: 100%; border: 1px solid #36465a; border-radius: 8px; padding: 12px; }
+.audio-result audio { display: block; margin: 8px 0; }
+.video-options { margin-top: 16px; }
+.video-options .details { margin: 8px 0 0; }
+.video-options a { color: #88e8cb; }

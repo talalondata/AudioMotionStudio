@@ -8,3 +8,6 @@ Captions and source references live in the active tab. A finished render remains
 
 A fresh cache can require internet access for transcription. Local video rendering and manual caption work require only the loaded application. Phase 1 has no cloud processing controls or media upload endpoints.
 
+## Video visuals
+
+Automatic scenes use the audio level and available captions inside the browser. The optional Whisper match uses the same on-device transcription flow. Bundled AI imagery and CC0 footage come from the app's own origin. Shared source links open the original public catalog pages when selected.

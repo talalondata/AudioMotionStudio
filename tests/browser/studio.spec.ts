@@ -56,6 +56,7 @@ test('renders playable video with and without visible captions, then clears priv
   await page.getByLabel('Choose audio file').setInputFiles(tone(2));
   await expect(page.getByRole('button', { name: 'Generate video' })).toBeEnabled();
   await page.getByRole('button', { name: 'Add caption' }).click();
+  await page.getByLabel('Visual style').selectOption('static');
   await page.getByLabel('Caption 1 text').fill('A visible test caption');
   await page.getByLabel('Start (s)', { exact: true }).fill('0.5');
   await page.getByLabel('End (s)', { exact: true }).fill('1.5');
@@ -247,9 +248,104 @@ test('cancels Whisper while model assets are pending', async ({ page, context })
   }
 });
 
+test('compresses, cleans, extracts and splits local audio with playable timelines', async ({ page, context }) => {
+  const remote: string[] = [];
+  await context.route(url => !['127.0.0.1', 'localhost'].includes(url.hostname), route => {
+    remote.push(route.request().url());
+    return route.abort();
+  });
+  await page.goto('/');
+  const original = tone(4);
+  await page.getByLabel('Choose audio file').setInputFiles(original);
+  const tools = page.getByRole('region', { name: 'Audio tools' });
+  const exportButton = tools.getByRole('button', { name: 'Export audio' });
+  const durationOf = async (label: string, seconds: number) => {
+    await expect.poll(async () => {
+      const duration = await tools.getByLabel(label).evaluate(node => (node as HTMLAudioElement).duration);
+      return Math.abs(duration - seconds);
+    }).toBeLessThan(0.06);
+  };
 
+  await tools.getByLabel('Voice processing').selectOption('voice');
+  await tools.getByLabel('Audio bitrate').selectOption('32000');
+  await exportButton.click();
+  await durationOf('Full recording preview', 4);
 
+  const download = page.waitForEvent('download');
+  await tools.getByRole('button', { name: /Download full recording/ }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/^tone-audio\.(m4a|ogg)$/);
+  expect((await readFile(await file.path())).length).toBeLessThan(original.buffer.length / 2);
 
+  await tools.getByLabel('Audio to export').selectOption('range');
+  await tools.getByLabel('Start (s)', { exact: true }).fill('1.125');
+  await tools.getByLabel('End (s)', { exact: true }).fill('2.625');
+  await exportButton.click();
+  await durationOf('Selected range preview', 1.5);
 
+  await tools.getByLabel('Audio to export').selectOption('split');
+  await tools.getByLabel('Split time (s)').fill('0');
+  await expect(exportButton).toBeDisabled();
+  await tools.getByLabel('Split time (s)').fill('1.25');
+  await exportButton.click();
+  await durationOf('Part 1 preview', 1.25);
+  await durationOf('Part 2 preview', 2.75);
+  await tools.getByRole('button', { name: 'Clear audio exports' }).click();
+  await expect(page.getByRole('status')).toHaveText('Temporary audio files cleared');
+  await expect(tools.locator('audio')).toHaveCount(0);
+  expect(remote).toEqual([]);
+});
 
+test('generates a moving automatic video from only local audio', async ({ page, context }) => {
+  const remote: string[] = [];
+  await context.route(url => !['127.0.0.1', 'localhost'].includes(url.hostname), route => {
+    remote.push(route.request().url());
+    return route.abort();
+  });
+  await page.goto('/');
+  await page.getByLabel('Choose audio file').setInputFiles(tone(11));
+  await expect(page.getByLabel('Visual style')).toHaveValue('auto');
+  await page.getByRole('button', { name: 'Generate video' }).click();
+  const preview = page.locator('video');
+  await expect(preview).toBeVisible();
+  const result = await preview.evaluate(async node => {
+    const video = node as HTMLVideoElement & { captureStream(): MediaStream };
+    const canvas = document.createElement('canvas');
+    canvas.width = 48;
+    canvas.height = 27;
+    const ctx = canvas.getContext('2d')!;
+    async function frameAt(time: number) {
+      const sought = new Promise<void>(resolve => video.addEventListener('seeked', () => resolve(), { once: true }));
+      video.currentTime = time;
+      await sought;
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    }
+    const first = await frameAt(1);
+    const later = await frameAt(10);
+    const difference = first.reduce((sum, pixel, index) => sum + Math.abs(pixel - later[index]), 0) / first.length;
+    return { duration: video.duration, difference, audioTracks: video.captureStream().getAudioTracks().length };
+  });
+  expect(result.duration).toBeCloseTo(11, 1);
+  expect(result.difference).toBeGreaterThan(10);
+  expect(result.audioTracks).toBe(1);
+  expect(remote).toEqual([]);
+});
 
+test('animates the AI landscape and loops both public clips offline', async ({ page, context }) => {
+  const remote: string[] = [];
+  await context.route(url => !['127.0.0.1', 'localhost'].includes(url.hostname), route => {
+    remote.push(route.request().url());
+    return route.abort();
+  });
+  await page.goto('/');
+  await page.getByLabel('Choose audio file').setInputFiles(tone(14));
+  for (const style of ['ai-landscape', 'ai-swans', 'beach']) {
+    await page.getByLabel('Visual style').selectOption(style);
+    await page.getByRole('button', { name: 'Generate video' }).click();
+    await expect(page.getByRole('button', { name: /Download (MP4|WEBM)/ })).toBeVisible();
+    const preview = page.locator('video');
+    await expect.poll(() => preview.evaluate(node => Math.abs((node as HTMLVideoElement).duration - 14))).toBeLessThan(0.05);
+  }
+  expect(remote).toEqual([]);
+});

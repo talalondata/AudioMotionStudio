@@ -6,7 +6,9 @@ import { validCaption } from '../captions/captions';
 import type { Caption } from '../captions/captions';
 import type { Progress } from '../transcription/types';
 import { openAudio } from './audio';
-import { frameRate, height, makePainter, width } from './painter';
+import type { BackgroundStyle } from './background-options';
+import { frameRate, height, makeCaptionPainter, width } from './painter';
+import { makeEnergyReader, prepareBackground } from './video-background';
 import { withScratch } from './scratch';
 
 const audioBitrate = 128000;
@@ -24,10 +26,12 @@ export async function probeExport(numberOfChannels: number, sampleRate: number) 
 
 export async function renderVideo(
   file: File, captions: Caption[], signal: AbortSignal, progress: Progress,
+  style: BackgroundStyle = 'static', sceneCues: readonly Caption[] = [],
 ) {
   const scratch = await withScratch(signal, async directory => {
     const { input, track, start, duration } = await openAudio(file);
     let output: Output | undefined;
+    let background: Awaited<ReturnType<typeof prepareBackground>> | undefined;
     let writable: FileSystemWritableFileStream | undefined;
     try {
       if (!captions.every(cue => validCaption(cue, duration))) throw new Error('Correct the highlighted captions before rendering.');
@@ -47,7 +51,11 @@ export async function renderVideo(
       canvas.height = height;
       const context = canvas.getContext('2d', { alpha: false });
       if (!context) throw new Error('Canvas 2D is unavailable.');
-      const paint = makePainter(context, captions);
+      progress(null, 'Preparing video visuals');
+      const visual = await prepareBackground(style, context, duration, sceneCues, signal);
+      background = visual;
+      const paintCaptions = makeCaptionPainter(context, captions);
+      const readEnergy = style === 'auto' || style === 'abstract' ? makeEnergyReader() : undefined;
       const video = new CanvasSource(canvas, { codec: codecs.mp4 ? 'avc' : 'vp8', bitrate: videoBitrate });
       const audio = new AudioSampleSource({ codec: codecs.mp4 ? 'aac' : 'opus', bitrate: audioBitrate });
       output.addVideoTrack(video, { frameRate });
@@ -55,11 +63,12 @@ export async function renderVideo(
       await output.start();
 
       let frame = 0;
-      const addFramesUntil = async (limit: number) => {
+      const addFramesUntil = async (limit: number, energy: number) => {
         while (frame / frameRate < Math.min(limit, duration)) {
           signal.throwIfAborted();
           const time = frame / frameRate;
-          paint(time);
+          await visual.draw(time, energy);
+          paintCaptions(time);
           await video.add(time, Math.min(1 / frameRate, duration - time), { keyFrame: frame % (frameRate * 4) === 0 });
           frame++;
           if (frame % frameRate === 0) progress(time / duration, `Rendering ${extension.toUpperCase()}`);
@@ -71,19 +80,21 @@ export async function renderVideo(
           signal.throwIfAborted();
           sample.setTimestamp(Math.max(0, sample.timestamp - start));
           await audio.add(sample);
-          await addFramesUntil(sample.timestamp + sample.duration);
+          await addFramesUntil(sample.timestamp + sample.duration, readEnergy?.(sample) ?? 0);
         } finally {
           sample.close();
         }
       }
       audio.close();
-      await addFramesUntil(duration);
+      await addFramesUntil(duration, 0);
       video.close();
       signal.throwIfAborted();
       progress(null, 'Finalizing video');
       await output.finalize();
       signal.throwIfAborted();
 
+      await background.dispose?.();
+      background = undefined;
       const snapshot = await handle.getFile();
       const link = URL.createObjectURL(new Blob([snapshot], { type: `video/${extension}` }));
       return { link, extension, size: snapshot.size };
@@ -92,7 +103,11 @@ export async function renderVideo(
       await writable?.abort().catch(() => undefined);
       throw error;
     } finally {
-      input.dispose();
+      try {
+        await background?.dispose?.();
+      } finally {
+        input.dispose();
+      }
     }
   });
   return {

@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
+import { AudioTools } from './AudioTools';
 import { serializeCaptions, validCaption } from './captions/captions';
 import type { Caption } from './captions/captions';
 import { openAudio } from './media/audio';
+import { backgroundOptions, hasPublicFootage, publicFootage } from './media/background-options';
+import type { BackgroundStyle } from './media/background-options';
 import { heapMiB, storageStatus, webGpuStatus } from './media/compatibility';
 import { probeExport, renderVideo } from './media/render';
 import { clearScratch } from './media/scratch';
@@ -35,6 +38,8 @@ export function App() {
   const [cues, setCues] = useState<Caption[]>([]);
   const [language, setLanguage] = useState('');
   const [burn, setBurn] = useState(true);
+  const [background, setBackground] = useState<BackgroundStyle>('auto');
+  const [matchSpeech, setMatchSpeech] = useState(false);
   const [render, setRender] = useState<Render>();
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('Ready for audio');
@@ -139,6 +144,35 @@ export function App() {
 
   const baseName = source?.file.name.replace(/\.[^.]+$/, '') || 'audiomotion';
   const canRender = codecs.startsWith('MP4') || codecs.startsWith('WebM');
+  const footage = hasPublicFootage(background) ? publicFootage[background] : undefined;
+
+  function generateVideo() {
+    if (!source) return;
+    void run('Preparing video', async (signal, update) => {
+      await render?.dispose();
+      setRender(undefined);
+      let videoCues = cues;
+      let speechFailed = false;
+      if (background === 'auto' && matchSpeech && !cues.length) {
+        try {
+          videoCues = await whisperProvider.transcribe(source.file, source.duration, language.trim().toLowerCase(), signal, update);
+          setCues(videoCues);
+        } catch {
+          signal.throwIfAborted();
+          speechFailed = true;
+        }
+      }
+      const matchingCues = background === 'auto' ? videoCues.filter(cue => validCaption(cue, source.duration)) : [];
+      const result = await renderVideo(source.file, burn ? videoCues : [], signal, update, background, matchingCues);
+      if (signal.aborted) {
+        await result.dispose();
+        signal.throwIfAborted();
+      }
+      setRender(result);
+      const details = speechFailed ? ' · Using rotating scenes because Whisper was unavailable' : '';
+      return `${result.extension.toUpperCase()} ready · ${(result.size / 1048576).toFixed(2)} MiB${details}`;
+    });
+  }
 
   return (
     <>
@@ -160,6 +194,9 @@ export function App() {
                 <audio ref={player} src={source.url} controls preload="metadata" />
               </> : <div className="empty"><span className="wave" aria-hidden="true">▂▅▇▃▆▂</span><p>Choose a local recording</p><small>WAV, MP3, M4A, FLAC, Ogg or WebM, subject to browser decoding support</small></div>}
             </section>
+            {source && <AudioTools key={source.url} file={source.file} baseName={baseName}
+              duration={source.duration} busy={busy} storageAvailable={storage !== 'Unavailable'}
+              playhead={() => player.current?.currentTime ?? 0} download={download} run={run} />}
             <section className="panel" aria-labelledby="captions-heading">
               <div className="section-head"><h2 id="captions-heading">Captions</h2><div className="actions">
                 <button className="secondary" disabled={!cues.length || busy} onClick={() => saveCaptions('srt')}>SRT</button>
@@ -195,16 +232,25 @@ export function App() {
           <aside className="work">
             <section className="panel" aria-labelledby="export-heading">
               <h2 id="export-heading">Video export</h2>
-              {render ? <video src={render.link} controls preload="metadata" /> : <div className="poster" aria-label="Static video background"><span aria-hidden="true">∿</span></div>}
+              {render ? <video src={render.link} controls preload="metadata" /> : <div className="poster" aria-label="Video preview"><span aria-hidden="true">∿</span></div>}
+              <div className="video-options">
+                <label>Visual style
+                  <select value={background} disabled={busy} onChange={event => setBackground(event.target.value as BackgroundStyle)}>
+                    {backgroundOptions.map(option => <option value={option.value} key={option.value}>{option.label}</option>)}
+                  </select>
+                </label>
+                {background === 'auto' && <>
+                  <p className="details">Scenes change over time and use theme words from any available captions.</p>
+                  {!cues.length && <label className="check"><input type="checkbox" checked={matchSpeech} disabled={busy}
+                    onChange={event => setMatchSpeech(event.target.checked)} />
+                    Match speech with local Whisper
+                  </label>}
+                </>}
+                {background === 'ai-landscape' && <p className="details">An AI-generated landscape with a slow pan and zoom.</p>}
+                {footage && <p className="details"><a href={footage.source} target="_blank" rel="noreferrer">{footage.credit}</a> · Loops with your audio</p>}
+              </div>
               <label className="check"><input type="checkbox" checked={burn} disabled={busy} onChange={event => setBurn(event.target.checked)} /> Show captions in video</label>
-              <button className="wide" disabled={!source || busy || !canRender || storage === 'Unavailable'} onClick={() => source && void run('Preparing video', async (signal, update) => {
-                await render?.dispose();
-                setRender(undefined);
-                const result = await renderVideo(source.file, burn ? cues : [], signal, update);
-                if (signal.aborted) { await result.dispose(); signal.throwIfAborted(); }
-                setRender(result);
-                return `${result.extension.toUpperCase()} ready · ${(result.size / 1048576).toFixed(2)} MiB`;
-              })}>Generate video</button>
+              <button className="wide" disabled={!source || busy || !canRender || storage === 'Unavailable'} onClick={generateVideo}>Generate video</button>
               {render && <button className="secondary wide" onClick={() => download(render.link, `${baseName}.${render.extension}`)}>Download {render.extension.toUpperCase()}</button>}
             </section>
             <section className="panel" aria-labelledby="status-heading">
