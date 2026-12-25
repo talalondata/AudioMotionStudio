@@ -1,14 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { AudioTools } from './AudioTools';
+import { ScenePreview } from './ScenePreview';
 import { serializeCaptions, validCaption } from './captions/captions';
 import type { Caption } from './captions/captions';
 import { openAudio } from './media/audio';
-import { backgroundOptions, hasPublicFootage, publicFootage } from './media/background-options';
+import { backgroundOptions, hasPublicFootage, isSceneStyle, publicFootage } from './media/background-options';
 import type { BackgroundStyle } from './media/background-options';
 import { heapMiB, storageStatus, webGpuStatus } from './media/compatibility';
 import { probeExport, renderVideo } from './media/render';
 import { clearScratch } from './media/scratch';
+import { languageName } from './transcription/language';
+import type { DetectedLanguage } from './transcription/language';
 import type { Progress } from './transcription/types';
 import { whisperProvider } from './transcription/whisper';
 
@@ -19,6 +22,9 @@ type Source = {
 type Render = Awaited<ReturnType<typeof renderVideo>>;
 type VideoNotice = { kind: 'ready'; name: string; size: number; note?: string } | { kind: 'failed'; reason: string };
 type Diagnostics = { operation: string; elapsed: number; sampledPeak?: number };
+
+// Long enough to show every automatic scene before any audio is imported.
+const sampleDuration = 36;
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -39,6 +45,7 @@ export function App() {
   const [source, setSource] = useState<Source>();
   const [cues, setCues] = useState<Caption[]>([]);
   const [language, setLanguage] = useState('');
+  const [detected, setDetected] = useState<DetectedLanguage>();
   const [burn, setBurn] = useState(true);
   const [background, setBackground] = useState<BackgroundStyle>('auto');
   const [matchSpeech, setMatchSpeech] = useState(false);
@@ -129,6 +136,7 @@ export function App() {
         setRender(undefined);
         setNotice(undefined);
         setCues([]);
+        setDetected(undefined);
         setSource({
           file, url: URL.createObjectURL(file), duration: audio.duration, format: audio.format,
           codec: audio.track.codec ?? 'Unknown', channels: audio.track.numberOfChannels, sampleRate: audio.track.sampleRate,
@@ -155,7 +163,19 @@ export function App() {
 
   const baseName = source?.file.name.replace(/\.[^.]+$/, '') || 'audiomotion';
   const canRender = codecs.startsWith('MP4') || codecs.startsWith('WebM');
+  const previewDuration = source?.duration ?? sampleDuration;
+  const sceneCues = useMemo(
+    () => background === 'auto' ? cues.filter(cue => validCaption(cue, previewDuration)) : [],
+    [background, cues, previewDuration],
+  );
   const footage = hasPublicFootage(background) ? publicFootage[background] : undefined;
+
+  async function transcribe(audio: Source, signal: AbortSignal, update: Progress) {
+    const result = await whisperProvider.transcribe(audio.file, audio.duration, language.trim().toLowerCase(), signal, update);
+    setCues(result.cues);
+    setDetected(result.detected);
+    return result.cues;
+  }
 
   function generateVideo() {
     if (!source) return;
@@ -177,8 +197,7 @@ export function App() {
     let speechFailed = false;
     if (background === 'auto' && matchSpeech && !cues.length) {
       try {
-        videoCues = await whisperProvider.transcribe(source.file, source.duration, language.trim().toLowerCase(), signal, update);
-        setCues(videoCues);
+        videoCues = await transcribe(source, signal, update);
       } catch {
         signal.throwIfAborted();
         speechFailed = true;
@@ -228,12 +247,14 @@ export function App() {
               </div></div>
               <div className="transcribe"><label>Speech language<input value={language} placeholder="Auto-detect" title="Enter a Whisper language name or code, such as Urdu or ur" disabled={busy} onChange={event => setLanguage(event.target.value)} /></label>
                 <button disabled={!source || busy} onClick={() => source && void run('Preparing Whisper', async (signal, update) => {
-                  const result = await whisperProvider.transcribe(source.file, source.duration, language.trim().toLowerCase(), signal, update);
-                  setCues(result);
+                  const result = await transcribe(source, signal, update);
                   return result.length ? `${result.length} captions ready` : 'No speech captions found';
                 })}>Transcribe locally</button>
               </div>
-              <p className="details">Enter a language name or code to override detection. The first run can download model assets.</p>
+              <p className="details">Leave the language blank to detect it on this device, or enter a name or code. The first run can download model assets.</p>
+              {detected && <p className="details" data-testid="detected-language">{detected.confident
+                ? `Detected language: ${languageName(detected.code)}. If that is wrong, enter the language and transcribe again.`
+                : `Language unclear. Transcribed as ${languageName(detected.code)}. Enter the language and transcribe again if that is wrong.`}</p>}
               {source && <button className="secondary" disabled={busy} onClick={() => {
                 const start = Math.min(player.current?.currentTime ?? 0, Math.max(0, source.duration - 0.1));
                 setCues([...cues, { start, end: Math.min(start + 3, source.duration), text: '' }]);
@@ -256,7 +277,9 @@ export function App() {
           <aside className="work">
             <section className="panel" aria-labelledby="export-heading">
               <h2 id="export-heading">Video export</h2>
-              {render ? <video src={render.link} controls preload="metadata" /> : <div className="poster" aria-label="Video preview"><span aria-hidden="true">∿</span></div>}
+              {render ? <video src={render.link} controls preload="metadata" />
+                : isSceneStyle(background) ? <ScenePreview style={background} duration={previewDuration} cues={sceneCues} paused={busy} />
+                : <div className="poster" aria-label="Video preview"><span aria-hidden="true">∿</span></div>}
               <div className="video-options">
                 <label>Visual style
                   <select value={background} disabled={busy} onChange={event => setBackground(event.target.value as BackgroundStyle)}>

@@ -30,7 +30,8 @@ h2 { margin-bottom: 14px; font-size: 1.05rem; }
 .wave { color: #73e2c3; letter-spacing: 4px; font-size: 22px; margin-bottom: 10px; }
 .poster { aspect-ratio: 16 / 9; background: linear-gradient(140deg, #101826, #17443f); color: #68d8bb; font-size: clamp(4rem, 10vw, 7rem); }
 audio, video, progress, .wide, textarea { width: 100%; }
-video { background: #0d131d; border-radius: 8px; }
+video, .scene-preview { background: #0d131d; border-radius: 8px; }
+.scene-preview { display: block; width: 100%; height: auto; }
 .wide + .wide, progress + .wide { margin-top: 9px; }
 .filename { overflow-wrap: anywhere; font-weight: 650; margin-bottom: 5px; }
 .details, dl, label { font-size: .84rem; }

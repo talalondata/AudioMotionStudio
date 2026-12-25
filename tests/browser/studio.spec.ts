@@ -138,9 +138,36 @@ test('cancels a video job and allows a new export', async ({ page }) => {
   await expect(page.getByRole('button', { name: /Download (MP4|WEBM)/ })).toBeVisible();
 });
 
+test('detects the language when none is entered and never transcribes without one', async ({ page, context }) => {
+  await context.addInitScript(() => Object.defineProperty(navigator, 'gpu', { value: undefined }));
+  // Stands in for the model: hears Spanish, and captions each window with the requests it received.
+  await context.route('**/assets/whisper.worker-*.js', route => route.fulfill({
+    contentType: 'text/javascript',
+    body: `const seen = [];
+      onmessage = ({ data }) => {
+        seen.push(data.type === 'infer' ? 'infer:' + data.language : data.type);
+        if (data.type === 'load') postMessage({ type: 'loaded' });
+        if (data.type === 'detect') postMessage({ type: 'detected', scores: { languages: { en: 0.1, es: 0.9 }, noSpeech: 0 } });
+        if (data.type === 'infer') postMessage({ type: 'result', chunks: [{ timestamp: [0, 1], text: seen.join(' ') }] });
+      };`,
+  }));
+  await page.goto('/');
+  await page.getByLabel('Choose audio file').setInputFiles(tone(2));
+  const button = page.getByRole('button', { name: 'Transcribe locally' });
+  const notice = page.getByTestId('detected-language');
+  await button.click();
+  await expect(page.getByLabel('Caption 1 text')).toHaveValue('load detect infer:es');
+  await expect(notice).toContainText('Detected language: Spanish');
+
+  await page.getByLabel('Speech language').fill('French');
+  await button.click();
+  await expect(page.getByLabel('Caption 1 text')).toHaveValue('load infer:french');
+  await expect(notice).toHaveCount(0);
+});
+
 test('runs real Whisper locally from an optional short speech fixture', async ({ page, context, baseURL }) => {
   const fixture = process.env.STUDIO_SPEECH_FIXTURE;
-  test.skip(!fixture, 'Set STUDIO_SPEECH_FIXTURE to a short English speech WAV.');
+  test.skip(!fixture, 'Set STUDIO_SPEECH_FIXTURE to a short speech WAV.');
   test.setTimeout(480000);
   const original = await readFile(fixture!);
   const backend = process.env.STUDIO_SPEECH_BACKEND === 'webgpu' ? 'WebGPU' : 'WASM';
@@ -169,7 +196,9 @@ test('runs real Whisper locally from an optional short speech fixture', async ({
   });
   await page.goto('/');
   await page.getByLabel('Choose audio file').setInputFiles(fixture!);
-  await page.getByLabel('Speech language').fill('english');
+  // With an expected language, leave the field blank so the real model has to detect it.
+  const expectedLanguage = process.env.STUDIO_SPEECH_EXPECTED_LANGUAGE;
+  if (!expectedLanguage) await page.getByLabel('Speech language').fill('english');
   await page.evaluate(() => {
     const status = document.querySelector('[role=status]')!;
     const seen: string[] = [];
@@ -184,6 +213,7 @@ test('runs real Whisper locally from an optional short speech fixture', async ({
   expect(await page.getByRole('alert').allTextContents()).toEqual([]);
   await expect(page.getByRole('status')).toHaveText(/captions ready/);
   await expect(page.getByLabel('Caption 1 text')).not.toBeEmpty();
+  if (expectedLanguage) await expect(page.getByTestId('detected-language')).toContainText(expectedLanguage);
   expect(Number(await page.getByLabel('End (s)', { exact: true }).first().inputValue())).toBeGreaterThan(0);
   const statuses = await page.evaluate(() => (window as Window & {
     __studioTestStatuses?: string[];
@@ -284,12 +314,27 @@ test('compresses, cleans, extracts and splits local audio with playable timeline
   await durationOf('Selected range preview', 1.5);
 
   await tools.getByLabel('Audio to export').selectOption('split');
-  await tools.getByLabel('Split time (s)').fill('0');
+  const splitTimes = tools.getByLabel('Split times (s)');
+  await splitTimes.fill('0');
   await expect(exportButton).toBeDisabled();
-  await tools.getByLabel('Split time (s)').fill('1.25');
+  await splitTimes.fill('1.25');
   await exportButton.click();
   await durationOf('Part 1 preview', 1.25);
   await durationOf('Part 2 preview', 2.75);
+  await expect(tools.locator('audio')).toHaveCount(2);
+
+  await page.locator('audio').first().evaluate(async node => {
+    const player = node as HTMLAudioElement;
+    const sought = new Promise<void>(resolve => player.addEventListener('seeked', () => resolve(), { once: true }));
+    player.currentTime = 3;
+    await sought;
+  });
+  await tools.getByRole('button', { name: 'Add playhead to splits' }).click();
+  await expect(splitTimes).toHaveValue('1.25, 3');
+  await exportButton.click();
+  await durationOf('Part 1 preview', 1.25);
+  await durationOf('Part 2 preview', 1.75);
+  await durationOf('Part 3 preview', 1);
   await tools.getByRole('button', { name: 'Clear audio exports' }).click();
   await expect(page.getByRole('status')).toHaveText('Temporary audio files cleared');
   await expect(tools.locator('audio')).toHaveCount(0);
@@ -349,6 +394,77 @@ test('animates the AI landscape and loops both public clips offline', async ({ p
   }
   expect(remote).toEqual([]);
 });
+
+for (const style of ['mountains', 'forest', 'ocean', 'abstract']) {
+  test(`previews and exports the chosen ${style} scene with motion and readable captions`, async ({ page, context }) => {
+    const remote: string[] = [];
+    await context.route(url => !['127.0.0.1', 'localhost'].includes(url.hostname), route => {
+      remote.push(route.request().url());
+      return route.abort();
+    });
+    // Reduced motion holds the preview on its first frame, so it can be compared with the export's.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto('/');
+    await page.getByLabel('Choose audio file').setInputFiles(tone(6));
+    await page.getByLabel('Visual style').selectOption(style);
+    const scenePreview = page.getByRole('img', { name: 'Scene preview' });
+    const previewFrame = () => scenePreview.evaluate(node => {
+      const small = document.createElement('canvas');
+      small.width = 96;
+      small.height = 54;
+      const ctx = small.getContext('2d')!;
+      ctx.drawImage(node as HTMLCanvasElement, 0, 0, 96, 54);
+      return Array.from(ctx.getImageData(0, 0, 96, 54).data);
+    });
+    await expect.poll(async () => (await previewFrame()).some((value, index) => index % 4 !== 3 && value > 60)).toBe(true);
+    const still = await previewFrame();
+    await page.waitForTimeout(300);
+    expect(await previewFrame()).toEqual(still);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await expect.poll(async () => (await previewFrame()).some((value, index) => value !== still[index])).toBe(true);
+
+    await page.getByRole('button', { name: 'Add caption' }).click();
+    await page.getByLabel('Caption 1 text').fill('A readable caption');
+    await page.getByLabel('Start (s)', { exact: true }).first().fill('4');
+    await page.getByLabel('End (s)', { exact: true }).first().fill('6');
+    await page.getByRole('button', { name: 'Generate video' }).click();
+    await expect(page.getByRole('button', { name: /Download (MP4|WEBM)/ })).toBeVisible({ timeout: 20000 });
+    const video = page.locator('video');
+    await expect.poll(() => video.evaluate(node => (node as HTMLVideoElement).readyState)).toBeGreaterThanOrEqual(2);
+
+    const exported = await video.evaluate(async node => {
+      const element = node as HTMLVideoElement;
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+      async function frameAt(time: number, w: number, h: number) {
+        if (element.currentTime !== time) {
+          const sought = new Promise<void>(resolve => element.addEventListener('seeked', () => resolve(), { once: true }));
+          element.currentTime = time;
+          await sought;
+        }
+        canvas.width = w;
+        canvas.height = h;
+        ctx.drawImage(element, 0, 0, w, h);
+      }
+      const read = (x: number, y: number, w: number, h: number) => Array.from(ctx.getImageData(x, y, w, h).data);
+      await frameAt(0, 96, 54);
+      const first = read(0, 0, 96, 54);
+      await frameAt(3.5, 96, 54);
+      const later = read(0, 0, 96, 54);
+      await frameAt(5, 960, 540);
+      return { first, later, caption: read(300, 466, 360, 32) };
+    });
+    const difference = (a: number[], b: number[]) => a.reduce((sum, value, i) => sum + Math.abs(value - b[i]), 0) / a.length;
+    expect(difference(still, exported.first)).toBeLessThan(6);
+    expect(difference(exported.first, exported.later)).toBeGreaterThan(0.5);
+
+    // White text on a dark panel, whatever the scene behind it looks like.
+    const greens = exported.caption.filter((_, index) => index % 4 === 1);
+    expect(greens.filter(value => value > 200).length).toBeGreaterThan(200);
+    expect(greens.filter(value => value < 70).length).toBeGreaterThan(greens.length / 2);
+    expect(remote).toEqual([]);
+  });
+}
 
 test('says when a video is finished, saves it, and explains a failure', async ({ page }) => {
   await page.goto('/');

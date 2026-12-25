@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { audioRanges } from './media/audio-edit';
+import { audioRanges, parseSplitTimes } from './media/audio-edit';
 import type { AudioSelection } from './media/audio-edit';
 import { exportAudio, speechBitrates } from './media/export-audio';
 import { clearScratch } from './media/scratch';
@@ -29,7 +29,7 @@ export function AudioTools({
   const [mode, setMode] = useState<AudioSelection['kind']>('full');
   const [start, setStart] = useState(0);
   const [end, setEnd] = useState(duration);
-  const [split, setSplit] = useState(Math.round(duration * 500) / 1000);
+  const [splits, setSplits] = useState(String(Math.round(duration * 500) / 1000));
   const [bitrate, setBitrate] = useState(48000);
   const [cleanup, setCleanup] = useState<VoiceCleanup>('off');
   const [result, setResult] = useState<AudioResult>();
@@ -37,13 +37,17 @@ export function AudioTools({
   useEffect(() => () => { void result?.dispose().catch(console.error); }, [result]);
 
   const selection: AudioSelection = mode === 'split'
-    ? { kind: mode, at: split }
+    ? { kind: mode, at: parseSplitTimes(splits) }
     : mode === 'range' ? { kind: mode, start, end } : { kind: mode };
   let validation = '';
   try {
     audioRanges(selection, duration);
   } catch (error) {
     validation = error instanceof Error ? error.message : String(error);
+  }
+
+  function playheadSeconds() {
+    return Math.max(0, Math.min(duration, Math.round(playhead() * 1000) / 1000));
   }
 
   function markTime(label: string, seconds: number, set: (time: number) => void) {
@@ -54,7 +58,7 @@ export function AudioTools({
             disabled={busy} onChange={event => set(event.target.valueAsNumber)} />
         </label>
         <button className="secondary" type="button" disabled={busy}
-          onClick={() => set(Math.max(0, Math.min(duration, Math.round(playhead() * 1000) / 1000)))}>
+          onClick={() => set(playheadSeconds())}>
           Use playhead for {label.split(' ')[0].toLowerCase()}
         </button>
       </div>
@@ -69,7 +73,7 @@ export function AudioTools({
           <select value={mode} disabled={busy} onChange={event => setMode(event.target.value as AudioSelection['kind'])}>
             <option value="full">Full recording</option>
             <option value="range">Extract a time range</option>
-            <option value="split">Split into two files</option>
+            <option value="split">Split at chosen times</option>
           </select>
         </label>
         <label>Voice processing
@@ -90,7 +94,16 @@ export function AudioTools({
         {markTime('Start (s)', start, setStart)}
         {markTime('End (s)', end, setEnd)}
       </div>}
-      {mode === 'split' && markTime('Split time (s)', split, setSplit)}
+      {mode === 'split' && <div className="audio-time">
+        <label>Split times (s)
+          <input type="text" value={splits} placeholder="60, 125.5, 300" disabled={busy}
+            onChange={event => setSplits(event.target.value)} />
+        </label>
+        <button className="secondary" type="button" disabled={busy}
+          onClick={() => setSplits(current => [...current.split(/[\s,;]+/).filter(Boolean), playheadSeconds()].join(', '))}>
+          Add playhead to splits
+        </button>
+      </div>}
       {validation && <p className="details error">{validation}</p>}
       {!storageAvailable && <p className="details">Audio export requires browser private file storage.</p>}
       <button className="audio-export-button" disabled={busy || !storageAvailable || Boolean(validation)}
