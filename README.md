@@ -20,7 +20,7 @@ The first transcription needs access to public model assets. Expect approximatel
 
 Import a recording, leave **Visual style** set to **Automatic scenes**, and click **Generate video**. The app rotates through animated mountains, ocean, forest, and abstract scenes with short dissolves. It uses theme words from existing captions when available. **Match speech with local Whisper** can prepare captions before rendering and may download the public speech model on first use. When speech matching is unavailable or a theme is not recognized, the rotation supplies the scenes.
 
-Choose a specific visual style to hold one animated scene, pan across the AI-generated alpine lake, or loop one of the bundled public clips. The public clips include AI-generated swans and natural beach footage. The recording supplies the audio track for every style. All visual assets are served with the app. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the public clips and their licenses.
+Choose a specific visual style to hold one animated scene, pan across the AI-generated alpine lake, or loop one of the bundled public clips. The public clips include AI-generated swans and natural beach footage. For animated scenes, the preview plays the same drawing used in the export before you generate the video. The recording supplies the audio track for every style. All visual assets are served with the app. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the public clips and their licenses.
 
 ## Audio tools
 

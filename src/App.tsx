@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { AudioTools } from './AudioTools';
+import { ScenePreview } from './ScenePreview';
 import { serializeCaptions, validCaption } from './captions/captions';
 import type { Caption } from './captions/captions';
 import { openAudio } from './media/audio';
-import { backgroundOptions, hasPublicFootage, publicFootage } from './media/background-options';
+import { backgroundOptions, hasPublicFootage, isSceneStyle, publicFootage } from './media/background-options';
 import type { BackgroundStyle } from './media/background-options';
 import { heapMiB, storageStatus, webGpuStatus } from './media/compatibility';
 import { probeExport, renderVideo } from './media/render';
@@ -20,6 +21,9 @@ type Source = {
 };
 type Render = Awaited<ReturnType<typeof renderVideo>>;
 type Diagnostics = { operation: string; elapsed: number; sampledPeak?: number };
+
+// Long enough to show every automatic scene before any audio is imported.
+const sampleDuration = 36;
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -149,6 +153,11 @@ export function App() {
 
   const baseName = source?.file.name.replace(/\.[^.]+$/, '') || 'audiomotion';
   const canRender = codecs.startsWith('MP4') || codecs.startsWith('WebM');
+  const previewDuration = source?.duration ?? sampleDuration;
+  const sceneCues = useMemo(
+    () => background === 'auto' ? cues.filter(cue => validCaption(cue, previewDuration)) : [],
+    [background, cues, previewDuration],
+  );
   const footage = hasPublicFootage(background) ? publicFootage[background] : undefined;
 
   async function transcribe(audio: Source, signal: AbortSignal, update: Progress) {
@@ -245,7 +254,9 @@ export function App() {
           <aside className="work">
             <section className="panel" aria-labelledby="export-heading">
               <h2 id="export-heading">Video export</h2>
-              {render ? <video src={render.link} controls preload="metadata" /> : <div className="poster" aria-label="Video preview"><span aria-hidden="true">∿</span></div>}
+              {render ? <video src={render.link} controls preload="metadata" />
+                : isSceneStyle(background) ? <ScenePreview style={background} duration={previewDuration} cues={sceneCues} paused={busy} />
+                : <div className="poster" aria-label="Video preview"><span aria-hidden="true">∿</span></div>}
               <div className="video-options">
                 <label>Visual style
                   <select value={background} disabled={busy} onChange={event => setBackground(event.target.value as BackgroundStyle)}>

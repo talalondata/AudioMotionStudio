@@ -35,7 +35,8 @@ export function makeAnimatedScenes(
   function light(x: number, y: number, radius: number, color: string) {
     const glow = context.createRadialGradient(x, y, 0, x, y, radius);
     glow.addColorStop(0, color);
-    glow.addColorStop(1, 'transparent');
+    // Fade the same hue out; 'transparent' is black and leaves a dark ring.
+    glow.addColorStop(1, `${color.slice(0, 7)}00`);
     context.fillStyle = glow;
     context.fillRect(x - radius, y - radius, radius * 2, radius * 2);
   }

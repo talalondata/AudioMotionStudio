@@ -3,7 +3,7 @@ import type { AudioSample } from 'mediabunny';
 import type { Caption } from '../captions/captions';
 import { makeAnimatedScenes } from './animated-scenes';
 import { hasPublicFootage, publicFootage } from './background-options';
-import type { BackgroundStyle } from './background-options';
+import type { BackgroundStyle, SceneStyle } from './background-options';
 import { frameRate, height, width } from './painter';
 import { planScenes, sceneAt } from './scene-plan';
 
@@ -31,7 +31,7 @@ function staticWave(context: CanvasRenderingContext2D): Background {
 }
 
 function animatedBackground(
-  style: 'auto' | 'mountains' | 'forest' | 'ocean' | 'abstract',
+  style: SceneStyle,
   context: CanvasRenderingContext2D, duration: number, cues: readonly Caption[],
 ): Background {
   const render = makeAnimatedScenes(context, width, height);
