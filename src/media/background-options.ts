@@ -1,3 +1,5 @@
+import type { AnimatedScene } from './animated-scenes';
+
 export const backgroundOptions = [
   { value: 'auto', label: 'Automatic scenes' },
   { value: 'mountains', label: 'Animated mountains' },
@@ -11,6 +13,12 @@ export const backgroundOptions = [
 ] as const;
 
 export type BackgroundStyle = typeof backgroundOptions[number]['value'];
+
+export type SceneStyle = 'auto' | AnimatedScene;
+
+export function isSceneStyle(style: BackgroundStyle): style is SceneStyle {
+  return style === 'auto' || style === 'mountains' || style === 'forest' || style === 'ocean' || style === 'abstract';
+}
 
 export const publicFootage = {
   'ai-swans': {

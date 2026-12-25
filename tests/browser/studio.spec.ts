@@ -349,3 +349,74 @@ test('animates the AI landscape and loops both public clips offline', async ({ p
   }
   expect(remote).toEqual([]);
 });
+
+for (const style of ['mountains', 'forest', 'ocean', 'abstract']) {
+  test(`previews and exports the chosen ${style} scene with motion and readable captions`, async ({ page, context }) => {
+    const remote: string[] = [];
+    await context.route(url => !['127.0.0.1', 'localhost'].includes(url.hostname), route => {
+      remote.push(route.request().url());
+      return route.abort();
+    });
+    // Reduced motion holds the preview on its first frame, so it can be compared with the export's.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto('/');
+    await page.getByLabel('Choose audio file').setInputFiles(tone(6));
+    await page.getByLabel('Visual style').selectOption(style);
+    const scenePreview = page.getByRole('img', { name: 'Scene preview' });
+    const previewFrame = () => scenePreview.evaluate(node => {
+      const small = document.createElement('canvas');
+      small.width = 96;
+      small.height = 54;
+      const ctx = small.getContext('2d')!;
+      ctx.drawImage(node as HTMLCanvasElement, 0, 0, 96, 54);
+      return Array.from(ctx.getImageData(0, 0, 96, 54).data);
+    });
+    await expect.poll(async () => (await previewFrame()).some((value, index) => index % 4 !== 3 && value > 60)).toBe(true);
+    const still = await previewFrame();
+    await page.waitForTimeout(300);
+    expect(await previewFrame()).toEqual(still);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await expect.poll(async () => (await previewFrame()).some((value, index) => value !== still[index])).toBe(true);
+
+    await page.getByRole('button', { name: 'Add caption' }).click();
+    await page.getByLabel('Caption 1 text').fill('A readable caption');
+    await page.getByLabel('Start (s)', { exact: true }).first().fill('4');
+    await page.getByLabel('End (s)', { exact: true }).first().fill('6');
+    await page.getByRole('button', { name: 'Generate video' }).click();
+    await expect(page.getByRole('button', { name: /Download (MP4|WEBM)/ })).toBeVisible({ timeout: 20000 });
+    const video = page.locator('video');
+    await expect.poll(() => video.evaluate(node => (node as HTMLVideoElement).readyState)).toBeGreaterThanOrEqual(2);
+
+    const exported = await video.evaluate(async node => {
+      const element = node as HTMLVideoElement;
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+      async function frameAt(time: number, w: number, h: number) {
+        if (element.currentTime !== time) {
+          const sought = new Promise<void>(resolve => element.addEventListener('seeked', () => resolve(), { once: true }));
+          element.currentTime = time;
+          await sought;
+        }
+        canvas.width = w;
+        canvas.height = h;
+        ctx.drawImage(element, 0, 0, w, h);
+      }
+      const read = (x: number, y: number, w: number, h: number) => Array.from(ctx.getImageData(x, y, w, h).data);
+      await frameAt(0, 96, 54);
+      const first = read(0, 0, 96, 54);
+      await frameAt(3.5, 96, 54);
+      const later = read(0, 0, 96, 54);
+      await frameAt(5, 960, 540);
+      return { first, later, caption: read(300, 466, 360, 32) };
+    });
+    const difference = (a: number[], b: number[]) => a.reduce((sum, value, i) => sum + Math.abs(value - b[i]), 0) / a.length;
+    expect(difference(still, exported.first)).toBeLessThan(6);
+    expect(difference(exported.first, exported.later)).toBeGreaterThan(0.5);
+
+    // White text on a dark panel, whatever the scene behind it looks like.
+    const greens = exported.caption.filter((_, index) => index % 4 === 1);
+    expect(greens.filter(value => value > 200).length).toBeGreaterThan(200);
+    expect(greens.filter(value => value < 70).length).toBeGreaterThan(greens.length / 2);
+    expect(remote).toEqual([]);
+  });
+}
