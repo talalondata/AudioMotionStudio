@@ -349,3 +349,26 @@ test('animates the AI landscape and loops both public clips offline', async ({ p
   }
   expect(remote).toEqual([]);
 });
+
+test('says when a video is finished, saves it, and explains a failure', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByRole('contentinfo')).toHaveText('made with love by Talal');
+  await page.getByLabel('Choose audio file').setInputFiles(tone(1));
+  const notice = page.getByRole('region', { name: 'Video result' });
+  const downloaded = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Generate video' }).click();
+  const file = await downloaded;
+  expect((await readFile(await file.path())).length).toBeGreaterThan(1000);
+  await expect(notice).toContainText('Your video is finished');
+  await expect(notice).toContainText(file.suggestedFilename());
+  await expect(page).toHaveTitle(/^Video ready/);
+  await notice.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(page).toHaveTitle('AudioMotion Studio');
+
+  await page.getByRole('button', { name: 'Add caption' }).click();
+  await page.getByRole('button', { name: 'Generate video' }).click();
+  await expect(notice).toContainText('The video was not created');
+  await expect(notice).toContainText('Correct the highlighted captions');
+  await expect(page).toHaveTitle(/^Video failed/);
+});

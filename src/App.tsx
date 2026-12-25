@@ -9,6 +9,7 @@ import type { BackgroundStyle } from './media/background-options';
 import { heapMiB, storageStatus, webGpuStatus } from './media/compatibility';
 import { probeExport, renderVideo } from './media/render';
 import { clearScratch } from './media/scratch';
+import type { Progress } from './transcription/types';
 import { whisperProvider } from './transcription/whisper';
 
 type Source = {
@@ -16,6 +17,7 @@ type Source = {
   codec: string; channels: number; sampleRate: number;
 };
 type Render = Awaited<ReturnType<typeof renderVideo>>;
+type VideoNotice = { kind: 'ready'; name: string; size: number; note?: string } | { kind: 'failed'; reason: string };
 type Diagnostics = { operation: string; elapsed: number; sampledPeak?: number };
 
 function errorText(error: unknown) {
@@ -41,6 +43,7 @@ export function App() {
   const [background, setBackground] = useState<BackgroundStyle>('auto');
   const [matchSpeech, setMatchSpeech] = useState(false);
   const [render, setRender] = useState<Render>();
+  const [notice, setNotice] = useState<VideoNotice>();
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('Ready for audio');
   const [progress, setProgress] = useState<number | null>(null);
@@ -69,6 +72,13 @@ export function App() {
     }).catch(() => { if (current) setCodecs('Codec probe failed'); });
     return () => { current = false; };
   }, [source]);
+
+  // The tab title reports the outcome while another tab is in front.
+  useEffect(() => {
+    const prefix = busy ? progress === null ? 'Working' : `${Math.floor(progress * 100)}%`
+      : notice?.kind === 'ready' ? 'Video ready' : notice?.kind === 'failed' ? 'Video failed' : '';
+    document.title = prefix ? `${prefix} · AudioMotion Studio` : 'AudioMotion Studio';
+  }, [busy, progress, notice]);
 
   async function run(
     operation: string,
@@ -117,6 +127,7 @@ export function App() {
         signal.throwIfAborted();
         await render?.dispose();
         setRender(undefined);
+        setNotice(undefined);
         setCues([]);
         setSource({
           file, url: URL.createObjectURL(file), duration: audio.duration, format: audio.format,
@@ -148,30 +159,43 @@ export function App() {
 
   function generateVideo() {
     if (!source) return;
+    setNotice(undefined);
     void run('Preparing video', async (signal, update) => {
-      await render?.dispose();
-      setRender(undefined);
-      let videoCues = cues;
-      let speechFailed = false;
-      if (background === 'auto' && matchSpeech && !cues.length) {
-        try {
-          videoCues = await whisperProvider.transcribe(source.file, source.duration, language.trim().toLowerCase(), signal, update);
-          setCues(videoCues);
-        } catch {
-          signal.throwIfAborted();
-          speechFailed = true;
-        }
+      try {
+        return await makeVideo(source, signal, update);
+      } catch (failure) {
+        if (!signal.aborted) setNotice({ kind: 'failed', reason: errorText(failure) });
+        throw failure;
       }
-      const matchingCues = background === 'auto' ? videoCues.filter(cue => validCaption(cue, source.duration)) : [];
-      const result = await renderVideo(source.file, burn ? videoCues : [], signal, update, background, matchingCues);
-      if (signal.aborted) {
-        await result.dispose();
-        signal.throwIfAborted();
-      }
-      setRender(result);
-      const details = speechFailed ? ' · Using rotating scenes because Whisper was unavailable' : '';
-      return `${result.extension.toUpperCase()} ready · ${(result.size / 1048576).toFixed(2)} MiB${details}`;
     });
+  }
+
+  async function makeVideo(source: Source, signal: AbortSignal, update: Progress) {
+    await render?.dispose();
+    setRender(undefined);
+    let videoCues = cues;
+    let speechFailed = false;
+    if (background === 'auto' && matchSpeech && !cues.length) {
+      try {
+        videoCues = await whisperProvider.transcribe(source.file, source.duration, language.trim().toLowerCase(), signal, update);
+        setCues(videoCues);
+      } catch {
+        signal.throwIfAborted();
+        speechFailed = true;
+      }
+    }
+    const matchingCues = background === 'auto' ? videoCues.filter(cue => validCaption(cue, source.duration)) : [];
+    const result = await renderVideo(source.file, burn ? videoCues : [], signal, update, background, matchingCues);
+    if (signal.aborted) {
+      await result.dispose();
+      signal.throwIfAborted();
+    }
+    setRender(result);
+    const note = speechFailed ? 'Using rotating scenes because Whisper was unavailable' : undefined;
+    const name = `${baseName}.${result.extension}`;
+    download(result.link, name);
+    setNotice({ kind: 'ready', name, size: result.size, note });
+    return `${result.extension.toUpperCase()} ready · ${(result.size / 1048576).toFixed(2)} MiB${note ? ` · ${note}` : ''}`;
   }
 
   return (
@@ -252,6 +276,7 @@ export function App() {
               <label className="check"><input type="checkbox" checked={burn} disabled={busy} onChange={event => setBurn(event.target.checked)} /> Show captions in video</label>
               <button className="wide" disabled={!source || busy || !canRender || storage === 'Unavailable'} onClick={generateVideo}>Generate video</button>
               {render && <button className="secondary wide" onClick={() => download(render.link, `${baseName}.${render.extension}`)}>Download {render.extension.toUpperCase()}</button>}
+              {render && <p className="details save-note">The finished video was sent to your browser's download folder, usually Downloads. This preview is a temporary copy that goes away when you close the page.</p>}
             </section>
             <section className="panel" aria-labelledby="status-heading">
               <h2 id="status-heading">Processing</h2>
@@ -263,6 +288,7 @@ export function App() {
               <button className="secondary wide" disabled={busy || storage === 'Unavailable'} onClick={() => void run('Clearing temporary files', async () => {
                 await render?.dispose();
                 setRender(undefined);
+                setNotice(undefined);
                 await clearScratch();
                 return 'Temporary video files cleared';
               })}>Clear temporary video files</button>
@@ -270,6 +296,18 @@ export function App() {
           </aside>
         </div>
       </main>
+      {notice && <section className={`notice ${notice.kind}`} aria-label="Video result">
+        <div>
+          <strong>{notice.kind === 'ready' ? 'Your video is finished' : 'The video was not created'}</strong>
+          {notice.kind === 'ready' ? <>
+            <p>Sent to your browser's download folder, usually Downloads, as <b>{notice.name}</b> ({(notice.size / 1048576).toFixed(2)} MiB).</p>
+            <p>If it is not there, use the Download button under Video export.</p>
+            {notice.note && <p>{notice.note}</p>}
+          </> : <p>{notice.reason}</p>}
+        </div>
+        <button className="secondary" onClick={() => setNotice(undefined)}>Dismiss</button>
+      </section>}
+      <footer className="footer">made with love by Talal</footer>
     </>
   );
 }
