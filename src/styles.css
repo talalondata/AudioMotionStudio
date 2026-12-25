@@ -50,6 +50,12 @@ dl { display: grid; grid-template-columns: max-content 1fr; gap: 7px 12px; }
 dt { color: #aec0cf; }
 dd { margin: 0; overflow-wrap: anywhere; }
 .error { color: #ffb5a7; overflow-wrap: anywhere; }
+.save-note { margin: 9px 0 0; }
+.footer { padding: 0 18px 30px; text-align: center; color: #aec0cf; font-size: .84rem; }
+.notice { position: sticky; bottom: 18px; margin: 0 18px 24px auto; z-index: 1; display: flex; align-items: start; gap: 14px; width: min(440px, calc(100vw - 36px)); padding: 16px; background: #1b2838; border: 1px solid #73e2c3; border-radius: 12px; box-shadow: 0 10px 30px #0009; font-size: .9rem; }
+.notice.failed { border-color: #e99c88; }
+.notice div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.notice p { margin: 5px 0 0; }
 @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } main { padding-top: 24px; } }
 .audio-options { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 10px; }
 .audio-tools select, .video-options select { font: inherit; border: 1px solid #3a4c60; border-radius: 7px; padding: 8px; background: #101a27; color: inherit; max-width: 100%; }
